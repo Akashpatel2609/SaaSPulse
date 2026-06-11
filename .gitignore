@@ -1,0 +1,23 @@
+# Python virtual environments
+venv/
+venv_dbt/
+__pycache__/
+*.pyc
+
+# Local credentials & configuration
+.env
+
+# Local simulated datasets
+data/
+*.csv
+
+# dbt compilation targets and package directories
+target/
+dbt_packages/
+dbt_modules/
+logs/
+
+# IDE files
+.vscode/
+.idea/
+.DS_Store

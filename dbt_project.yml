@@ -1,0 +1,27 @@
+# dbt_project.yml
+name: 'project_1'
+version: '1.0.0'
+config-version: 2
+
+# This matches the profile name in profiles.yml
+profile: 'project_1'
+
+model-paths: ["models"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+macro-paths: ["macros"]
+
+target-path: "target"
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  project_1:
+    staging:
+      +materialized: view  # Keep staging as fast, lightweight views
+    marts:
+      +materialized: table # Materialize business models as tables for BI performance
+    analytics:
+      +materialized: table # Materialize final metrics as tables

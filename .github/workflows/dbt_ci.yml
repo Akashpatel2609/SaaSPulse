@@ -1,0 +1,49 @@
+name: dbt CI Pipeline
+
+on:
+  pull_request:
+    branches:
+      - main
+      - master
+
+jobs:
+  dbt-ci:
+    runs-on: ubuntu-latest
+
+    env:
+      SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+      SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+      SNOWFLAKE_PASSWORD: ${{ secrets.SNOWFLAKE_PASSWORD }}
+      SNOWFLAKE_WAREHOUSE: ${{ secrets.SNOWFLAKE_WAREHOUSE || 'COMPUTE_WH' }}
+      SNOWFLAKE_DATABASE: ${{ secrets.SNOWFLAKE_DATABASE || 'DEMO_DB' }}
+      SNOWFLAKE_SCHEMA: ${{ secrets.SNOWFLAKE_SCHEMA || 'RAW' }}
+
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dbt
+        run: |
+          pip install dbt-snowflake
+
+      - name: dbt Debug (Verify connection)
+        run: |
+          dbt debug --profiles-dir .
+
+      - name: dbt Compile
+        run: |
+          dbt compile --profiles-dir .
+
+      - name: dbt Run (Incremental test)
+        run: |
+          dbt run --profiles-dir .
+
+      - name: dbt Test (Data Quality verification)
+        run: |
+          dbt test --profiles-dir .

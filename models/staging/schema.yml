@@ -1,0 +1,52 @@
+version: 2
+
+sources:
+  - name: raw_saas
+    database: DEMO_DB
+    schema: RAW
+    tables:
+      - name: customers
+        description: Raw customer registry data
+        columns:
+          - name: customer_id
+            tests:
+              - unique
+              - not_null
+      - name: stripe_subscriptions
+        description: Raw billing subscription records from Stripe
+        columns:
+          - name: subscription_id
+            tests:
+              - not_null  # Keep not_null, but unique fails due to raw duplicates
+      - name: user_logins
+        description: Raw user session logins
+      - name: support_tickets
+        description: Raw support ticket sentiment reviews
+        columns:
+          - name: ticket_id
+            tests:
+              - unique
+              - not_null
+
+models:
+  - name: stg_customers
+    description: Cleaned customers view
+    columns:
+      - name: customer_id
+        tests:
+          - unique
+          - not_null
+  - name: stg_stripe_subscriptions
+    description: Deduplicated subscriptions view
+    columns:
+      - name: subscription_id
+        tests:
+          - unique     # This should PASS because staging deduplicates
+          - not_null
+  - name: stg_support_tickets
+    description: Cleaned support tickets view
+    columns:
+      - name: ticket_id
+        tests:
+          - unique
+          - not_null
