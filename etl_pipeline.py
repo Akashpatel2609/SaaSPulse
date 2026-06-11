@@ -9,24 +9,51 @@ import time
 # Load environment variables from .env file
 load_dotenv()
 
-# Configure NVIDIA API if key is present
-NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+# Configure NVIDIA API keys (primary and backup)
+NVIDIA_API_KEY_PRIMARY = os.getenv("NVIDIA_API_KEY_PRIMARY")
+NVIDIA_API_KEY_BACKUP = os.getenv("NVIDIA_API_KEY_BACKUP")
+
+NVIDIA_KEYS = []
+if NVIDIA_API_KEY_PRIMARY:
+    NVIDIA_KEYS.append({
+        "key": NVIDIA_API_KEY_PRIMARY,
+        "model": "minimaxai/minimax-m2.7" if "TCpX4" in NVIDIA_API_KEY_PRIMARY else "moonshotai/kimi-k2.6",
+        "name": "PRIMARY"
+    })
+if NVIDIA_API_KEY_BACKUP:
+    NVIDIA_KEYS.append({
+        "key": NVIDIA_API_KEY_BACKUP,
+        "model": "minimaxai/minimax-m2.7" if "TCpX4" in NVIDIA_API_KEY_BACKUP else "moonshotai/kimi-k2.6",
+        "name": "BACKUP"
+    })
+
+# Fallback to legacy key name if primary and backup are not defined
+if not NVIDIA_KEYS:
+    legacy_key = os.getenv("NVIDIA_API_KEY")
+    if legacy_key:
+        NVIDIA_KEYS.append({
+            "key": legacy_key,
+            "model": "minimaxai/minimax-m2.7" if "TCpX4" in legacy_key else "moonshotai/kimi-k2.6",
+            "name": "LEGACY"
+        })
+
+CURRENT_KEY_INDEX = 0
 API_SUSPENDED = False
 
-if NVIDIA_API_KEY:
-    print("NVIDIA API configured successfully.")
+if NVIDIA_KEYS:
+    print(f"NVIDIA API configured with {len(NVIDIA_KEYS)} key(s).")
+    for key_info in NVIDIA_KEYS:
+        print(f"  - {key_info['name']} key using model '{key_info['model']}'")
 else:
-    print("WARNING: NVIDIA_API_KEY not found in environment variables. Falling back to rule-based sentiment classifier.")
+    print("WARNING: No NVIDIA API keys found in environment variables. Falling back to rule-based sentiment classifier.")
 
 def classify_sentiment_llm(text):
-    """Classifies sentiment using NVIDIA API with retry logic for rate limits."""
-    global API_SUSPENDED
-    if API_SUSPENDED:
+    """Classifies sentiment using NVIDIA API with failover support for primary/backup keys and retry logic."""
+    global CURRENT_KEY_INDEX, API_SUSPENDED
+    
+    if not NVIDIA_KEYS or API_SUSPENDED:
         return None
         
-    max_retries = 3
-    base_delay = 5  # seconds
-    
     prompt = f"""
     Analyze the sentiment of the following customer support ticket.
     Respond with exactly one of these words: POSITIVE, NEUTRAL, or NEGATIVE.
@@ -35,51 +62,73 @@ def classify_sentiment_llm(text):
     Ticket: "{text}"
     """
     
-    invoke_url = "https://integrate.api.nvidia.com/v1/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {NVIDIA_API_KEY}",
-        "Accept": "application/json",
-        "Content-Type": "application/json"
-    }
-    payload = {
-        "model": "moonshotai/kimi-k2.6",
-        "messages": [{"role": "user", "content": prompt}],
-        "temperature": 1.00,
-        "top_p": 1.00,
-        "max_tokens": 100
-    }
+    max_retries = 2
+    base_delay = 5  # seconds
     
-    for attempt in range(max_retries):
-        try:
-            response = requests.post(invoke_url, headers=headers, json=payload)
-            
-            if response.status_code == 429:
-                if attempt == max_retries - 1:
-                    print("  NVIDIA API KEY IS EXHAUSTED (Rate limit reached). Skipping remaining LLM calls.")
-                    API_SUSPENDED = True
-                    return None
-                delay = base_delay * (2 ** attempt)
-                print(f"  Rate limit hit. Waiting {delay}s before retrying (Attempt {attempt+1}/{max_retries})...")
-                time.sleep(delay)
-                continue
+    while CURRENT_KEY_INDEX < len(NVIDIA_KEYS):
+        key_info = NVIDIA_KEYS[CURRENT_KEY_INDEX]
+        api_key = key_info["key"]
+        model_name = key_info["model"]
+        key_name = key_info["name"]
+        
+        print(f"  Attempting sentiment classification using {key_name} key and model '{model_name}'...")
+        
+        for attempt in range(max_retries):
+            try:
+                from openai import OpenAI
+                client = OpenAI(base_url="https://integrate.api.nvidia.com/v1", api_key=api_key)
+                response = client.chat.completions.create(
+                    model=model_name,
+                    messages=[{"role": "user", "content": prompt}],
+                    temperature=1.0,
+                    top_p=0.95,
+                    max_tokens=100
+                )
                 
-            response.raise_for_status()
-            res_json = response.json()
-            sentiment = res_json['choices'][0]['message']['content'].strip().upper()
-            
-            # Clean up any unexpected markdown formatting
-            sentiment = sentiment.replace("*", "").replace("`", "")
-            
-            if sentiment in ["POSITIVE", "NEUTRAL", "NEGATIVE"]:
-                return sentiment
-            # Fallback if model returned extra words
-            if "NEGATIVE" in sentiment: return "NEGATIVE"
-            if "POSITIVE" in sentiment: return "POSITIVE"
-            return "NEUTRAL"
-        except Exception as e:
-            print(f"Error calling NVIDIA API: {e}. Falling back to NEUTRAL.")
-            return "NEUTRAL"
-    return "NEUTRAL"
+                sentiment = response.choices[0].message.content.strip().upper()
+                
+                # Clean up any unexpected markdown formatting
+                sentiment = sentiment.replace("*", "").replace("`", "")
+                
+                if sentiment in ["POSITIVE", "NEUTRAL", "NEGATIVE"]:
+                    return sentiment
+                # Fallback if model returned extra words
+                if "NEGATIVE" in sentiment: return "NEGATIVE"
+                if "POSITIVE" in sentiment: return "POSITIVE"
+                return "NEUTRAL"
+            except Exception as e:
+                error_msg = str(e)
+                print(f"  Error with {key_name} key (Attempt {attempt+1}/{max_retries}): {error_msg}")
+                
+                is_rate_limit = "429" in error_msg or "rate limit" in error_msg.lower() or "too many requests" in error_msg.lower()
+                is_auth_error = "401" in error_msg or "unauthorized" in error_msg.lower() or "invalid api key" in error_msg.lower()
+                
+                if is_rate_limit:
+                    if attempt < max_retries - 1:
+                        delay = base_delay * (2 ** attempt)
+                        print(f"  Rate limit hit for {key_name} key. Waiting {delay}s before retrying...")
+                        time.sleep(delay)
+                        continue
+                    else:
+                        print(f"  {key_name} key rate limit/quota exhausted. Failing over to next key...")
+                        break
+                elif is_auth_error:
+                    print(f"  {key_name} key authentication failed. Failing over to next key...")
+                    break
+                else:
+                    if attempt < max_retries - 1:
+                        time.sleep(1)
+                        continue
+                    else:
+                        print(f"  {key_name} key failed consistently. Failing over to next key...")
+                        break
+                        
+        # Move to next key if current key failed or got exhausted
+        CURRENT_KEY_INDEX += 1
+        
+    print("  ALL NVIDIA API KEYS EXHAUSTED OR FAILED. Falling back to rule-based classifier.")
+    API_SUSPENDED = True
+    return None
 
 def classify_sentiment_rules(text):
     """Fallback rule-based classifier if Gemini API key is missing or limit reached."""
@@ -142,11 +191,11 @@ def run_pipeline():
         # To avoid hitting free tier limits (5 RPM), we process the first 5 tickets with LLM
         # and sleep 13 seconds between calls. The rest are classified by the fast rule fallback.
         sentiment = None
-        if NVIDIA_API_KEY and idx < 5:
+        if NVIDIA_KEYS and idx < 5:
             sentiment = classify_sentiment_llm(desc)
             if sentiment is not None:
-                # Sleep 13 seconds to keep rate under 5 requests per minute
-                time.sleep(13.0) 
+                # Sleep 1 second between calls to keep rate under limits
+                time.sleep(1.0) 
             
         if sentiment is None:
             sentiment = classify_sentiment_rules(desc)
