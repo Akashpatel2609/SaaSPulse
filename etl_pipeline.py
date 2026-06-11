@@ -3,43 +3,69 @@ import pandas as pd
 from dotenv import load_dotenv
 import snowflake.connector
 from snowflake.connector.pandas_tools import write_pandas
-from google import genai
+import requests
 import time
 
 # Load environment variables from .env file
 load_dotenv()
 
-# Configure Google Gemini API if key is present
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
-client = None
+# Configure NVIDIA API if key is present
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
 API_SUSPENDED = False
 
-if GEMINI_API_KEY:
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    print("Gemini API configured successfully.")
+if NVIDIA_API_KEY:
+    print("NVIDIA API configured successfully.")
+else:
+    print("WARNING: NVIDIA_API_KEY not found in environment variables. Falling back to rule-based sentiment classifier.")
 
 def classify_sentiment_llm(text):
-    """Classifies sentiment using Google Gemini with retry logic for rate limits."""
+    """Classifies sentiment using NVIDIA API with retry logic for rate limits."""
     global API_SUSPENDED
     if API_SUSPENDED:
         return None
         
     max_retries = 3
     base_delay = 5  # seconds
+    
+    prompt = f"""
+    Analyze the sentiment of the following customer support ticket.
+    Respond with exactly one of these words: POSITIVE, NEUTRAL, or NEGATIVE.
+    Do not include any other text, explanation, or punctuation.
+    
+    Ticket: "{text}"
+    """
+    
+    invoke_url = "https://integrate.api.nvidia.com/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        "Accept": "application/json",
+        "Content-Type": "application/json"
+    }
+    payload = {
+        "model": "moonshotai/kimi-k2.6",
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 1.00,
+        "top_p": 1.00,
+        "max_tokens": 100
+    }
+    
     for attempt in range(max_retries):
         try:
-            prompt = f"""
-            Analyze the sentiment of the following customer support ticket.
-            Respond with exactly one of these words: POSITIVE, NEUTRAL, or NEGATIVE.
-            Do not include any other text, explanation, or punctuation.
+            response = requests.post(invoke_url, headers=headers, json=payload)
             
-            Ticket: "{text}"
-            """
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt
-            )
-            sentiment = response.text.strip().upper()
+            if response.status_code == 429:
+                if attempt == max_retries - 1:
+                    print("  NVIDIA API KEY IS EXHAUSTED (Rate limit reached). Skipping remaining LLM calls.")
+                    API_SUSPENDED = True
+                    return None
+                delay = base_delay * (2 ** attempt)
+                print(f"  Rate limit hit. Waiting {delay}s before retrying (Attempt {attempt+1}/{max_retries})...")
+                time.sleep(delay)
+                continue
+                
+            response.raise_for_status()
+            res_json = response.json()
+            sentiment = res_json['choices'][0]['message']['content'].strip().upper()
             
             # Clean up any unexpected markdown formatting
             sentiment = sentiment.replace("*", "").replace("`", "")
@@ -51,18 +77,8 @@ def classify_sentiment_llm(text):
             if "POSITIVE" in sentiment: return "POSITIVE"
             return "NEUTRAL"
         except Exception as e:
-            err_msg = str(e)
-            if "RESOURCE_EXHAUSTED" in err_msg or "429" in err_msg:
-                if attempt == max_retries - 1:
-                    print("  GEMINI API KEY IS EXHAUSTED (Daily quota or account limit reached). Skipping remaining LLM calls.")
-                    API_SUSPENDED = True
-                    return None
-                delay = base_delay * (2 ** attempt)
-                print(f"  Rate limit hit. Waiting {delay}s before retrying (Attempt {attempt+1}/{max_retries})...")
-                time.sleep(delay)
-            else:
-                print(f"Error calling Gemini API: {e}. Falling back to NEUTRAL.")
-                return "NEUTRAL"
+            print(f"Error calling NVIDIA API: {e}. Falling back to NEUTRAL.")
+            return "NEUTRAL"
     return "NEUTRAL"
 
 def classify_sentiment_rules(text):
@@ -126,7 +142,7 @@ def run_pipeline():
         # To avoid hitting free tier limits (5 RPM), we process the first 5 tickets with LLM
         # and sleep 13 seconds between calls. The rest are classified by the fast rule fallback.
         sentiment = None
-        if GEMINI_API_KEY and idx < 5:
+        if NVIDIA_API_KEY and idx < 5:
             sentiment = classify_sentiment_llm(desc)
             if sentiment is not None:
                 # Sleep 13 seconds to keep rate under 5 requests per minute

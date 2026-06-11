@@ -10,8 +10,8 @@ load_dotenv()
 dbt_args = sys.argv[1:]
 
 # 3. Build dbt command pointing to local profiles directory
-# We append --profiles-dir . to ensure dbt looks locally for profiles.yml
-cmd = ["venv_dbt\\Scripts\\dbt"] + dbt_args + ["--profiles-dir", "."]
+# We point to the parent dbt virtual environment to reuse the installed packages
+cmd = ["..\\project_1_snowflake_dbt\\venv_dbt\\Scripts\\dbt"] + dbt_args + ["--profiles-dir", "."]
 
 # 4. Execute the command in the shell
 print(f"Running command: {' '.join(cmd)}")
